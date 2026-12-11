@@ -85,9 +85,12 @@ scheduled checks until they are done.
 You need Go and Node.js.
 
 ```sh
-make dev     # builds bin/maintenance_<os>_<arch> and ui/dist/index.js
-make test    # go vet, go test -race, svelte-check
-make package # dist/maintenance_<version>_linux_{amd64,arm64}.tar.gz + checksums.txt
+make dev         # builds bin/maintenance_<os>_<arch> and ui/dist/index.js
+make test        # go vet, go test -race, svelte-check
+make package     # dist/maintenance_<version>_linux_{amd64,arm64}.tar.gz + checksums.txt
+make precheck    # every check before you push: format, lint, tests, packaging, security scans
+make update-deps # update Go modules and npm packages (MAJOR=1 for npm majors), then test
+make help        # all targets
 ```
 
 Point virtdock at your checkout in its config, and it loads the plugin
