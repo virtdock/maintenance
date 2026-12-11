@@ -53,6 +53,9 @@ func i64(u uint64) int64 {
 	return int64(u)
 }
 
+// gibSigned formats a free-memory figure, which is negative when overcommitted.
+func gibSigned(b int64) string { return fmt.Sprintf("%.1f GiB", float64(max(b, 0))/(1<<30)) }
+
 // freeMem is a node's memory not assigned to VMs (negative when overcommitted).
 func freeMem(n vd.Node) int64 { return i64(n.MemTotal()) - i64(n.Domains.MemAssigned) }
 
@@ -181,7 +184,8 @@ func planMigration(ctx context.Context, c Cluster, src vd.Node, all []vd.Node, f
 		})
 		vm.Target = cs[0].id
 		if !cs[0].fits {
-			vm.Issues = append(vm.Issues, "No node has enough free memory; it may be overcommitted")
+			vm.Issues = append(vm.Issues, fmt.Sprintf("Needs %s, but %s has only %s not assigned to VMs: its memory would be overcommitted",
+				gib(vm.MemoryBytes), nameOf(all, cs[0].id), gibSigned(cs[0].free)))
 		}
 	}
 	free[vm.Target] -= mem

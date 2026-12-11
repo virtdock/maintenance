@@ -51,13 +51,14 @@ type Status struct {
 }
 
 type probe struct {
-	os, kernel, pm string
-	root, sudo     bool
-	sudoReboot     bool
+	os, kernel, pm, user string
+	root, sudo           bool
+	sudoReboot           bool
 }
 
 const probeCmd = `. /etc/os-release 2>/dev/null; echo "os=${PRETTY_NAME:-$ID}"
 echo "kernel=$(uname -r)"
+echo "user=$(id -un)"
 [ "$(id -u)" = 0 ] && echo root=1
 for c in apt-get dnf; do
   p=$(command -v $c 2>/dev/null) || continue
@@ -81,6 +82,8 @@ func runProbe(ctx context.Context, x Execer, node string) (probe, error) {
 			p.os = v
 		case "kernel":
 			p.kernel = v
+		case "user":
+			p.user = v
 		case "pm":
 			p.pm = v
 		case "root":
@@ -105,17 +108,21 @@ func (p probe) asRoot(cmd string) string {
 }
 
 // Hint explains how to let the SSH user install updates and reboot.
-func Hint(pm string) string {
+func Hint(pm, user string) string {
+	if user == "" || !safeUser.MatchString(user) {
+		user = "<ssh-user>"
+	}
+	file := "Allow " + user + " to install updates and reboot without a password, in /etc/sudoers.d/virtdock-maintenance (edit with: sudo visudo -f /etc/sudoers.d/virtdock-maintenance):\n"
 	switch pm {
 	case "apt-get", "apt":
-		return "Allow the node's SSH user to install updates and reboot, e.g. in /etc/sudoers.d/virtdock-maintenance:\n" +
-			"virtdock ALL=(root) NOPASSWD:SETENV: /usr/bin/apt-get, /usr/bin/systemctl reboot"
+		return file + user + " ALL=(root) NOPASSWD:SETENV: /usr/bin/apt-get, /usr/bin/systemctl reboot"
 	case "dnf":
-		return "Allow the node's SSH user to install updates and reboot, e.g. in /etc/sudoers.d/virtdock-maintenance:\n" +
-			"virtdock ALL=(root) NOPASSWD: /usr/bin/dnf, /usr/bin/systemctl reboot"
+		return file + user + " ALL=(root) NOPASSWD: /usr/bin/dnf, /usr/bin/systemctl reboot"
 	}
 	return ""
 }
+
+var safeUser = regexp.MustCompile(`^[a-z_][a-z0-9_.-]{0,31}$`)
 
 // Check finds the pending updates on a node.
 func Check(ctx context.Context, x Execer, node string) (Status, error) {
@@ -135,7 +142,7 @@ func Check(ctx context.Context, x Execer, node string) (Status, error) {
 		return st, errors.New("no supported package manager (apt or dnf) on this node")
 	}
 	if !st.CanApply || !st.CanReboot {
-		st.Hint = Hint(p.pm)
+		st.Hint = Hint(p.pm, p.user)
 	}
 	sort.Slice(st.Packages, func(i, j int) bool {
 		if st.Packages[i].Security != st.Packages[j].Security {
@@ -282,7 +289,7 @@ func Apply(ctx context.Context, x Execer, node string, securityOnly bool, pkgs [
 		return "", err
 	}
 	if !p.privileged() {
-		return "", errors.New("the SSH user may not install updates. " + Hint(p.pm))
+		return "", errors.New("the SSH user may not install updates. " + Hint(p.pm, p.user))
 	}
 	var cmd string
 	switch p.pm {
@@ -319,7 +326,7 @@ func Apply(ctx context.Context, x Execer, node string, securityOnly bool, pkgs [
 	rc, _ := strconv.Atoi(strings.TrimSpace(rcs))
 	if rc != 0 {
 		if strings.Contains(body, "not allowed to set") || strings.Contains(body, "SETENV") {
-			return body, errors.New("sudo doesn't allow setting DEBIAN_FRONTEND; add SETENV to the sudoers rule. " + Hint(p.pm))
+			return body, errors.New("sudo doesn't allow setting DEBIAN_FRONTEND; add SETENV to the sudoers rule. " + Hint(p.pm, p.user))
 		}
 		return body, fmt.Errorf("the package manager exited with code %d", rc)
 	}
