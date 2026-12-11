@@ -1,0 +1,16 @@
+{
+	"id": "maintenance",
+	"name": "Updates & maintenance",
+	"version": "0.1.0",
+	"description": "See pending OS updates on every node and patch them one at a time: VMs are live-migrated away, updates installed, the node rebooted and the VMs brought back.",
+	"homepage": "https://github.com/virtdock/maintenance",
+	"minVirtdock": "0.0.11",
+	"backend": { "command": "bin/maintenance_{os}_{arch}" },
+	"ui": {
+		"module": "ui/dist/index.js",
+		"nav": [{ "id": "maintenance", "label": "Maintenance", "path": "maintenance", "icon": "shield", "order": 45, "role": "viewer" }],
+		"pages": [{ "path": "maintenance", "title": "Updates & maintenance", "role": "viewer" }],
+		"nodeTabs": [{ "id": "updates", "label": "Updates", "icon": "download", "order": 55, "role": "viewer" }],
+		"widgets": [{ "id": "updates", "size": "lg-4", "order": 70, "role": "viewer" }]
+	}
+}
