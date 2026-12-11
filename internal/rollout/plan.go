@@ -19,6 +19,7 @@ type Cluster interface {
 	Domains(ctx context.Context, node string) ([]vd.Domain, error)
 	DomainAction(ctx context.Context, node, dom, action string) error
 	MigratePlan(ctx context.Context, node, dom, target string) (vd.MigratePlan, error)
+	Placement(ctx context.Context) ([]vd.PlacementRule, error)
 	Migrate(ctx context.Context, node, dom string, req vd.MigrateRequest) (vd.Job, error)
 	WaitJob(ctx context.Context, id string, progress func(vd.Job)) error
 	Power(ctx context.Context, node, action string) error
@@ -82,6 +83,11 @@ func Plan(ctx context.Context, c Cluster, u Updater, req PlanRequest) (*Run, err
 	for _, n := range all {
 		free[n.ID] = freeMem(n)
 	}
+	// Placement rules, and where their VMs will be as the plan moves them.
+	// Without them (an older virtdock, or an error) virtdock still checks
+	// each migration against where VMs are now.
+	rules, _ := c.Placement(ctx)
+	place := newPlacer(rules)
 	order := map[string]int{}
 	seen := map[string]bool{}
 	for i, id := range req.Nodes {
@@ -134,7 +140,7 @@ func Plan(ctx context.Context, c Cluster, u Updater, req PlanRequest) (*Run, err
 			}
 			switch vm.Action {
 			case ActMigrate:
-				planMigration(ctx, c, n, all, free, order, i, &vm, choice.Target)
+				planMigration(ctx, c, n, all, free, order, i, &vm, choice.Target, place)
 			case ActShutdown, ActLeave:
 			default:
 				return nil, fmt.Errorf("unknown action %q for %s", vm.Action, d.Name)
@@ -149,8 +155,14 @@ func Plan(ctx context.Context, c Cluster, u Updater, req PlanRequest) (*Run, err
 
 // planMigration picks a target for a VM and asks virtdock whether the move
 // works. A VM that can't move is marked Blocked.
-func planMigration(ctx context.Context, c Cluster, src vd.Node, all []vd.Node, free map[string]int64, order map[string]int, pos int, vm *VMPlan, want string) {
+func planMigration(ctx context.Context, c Cluster, src vd.Node, all []vd.Node, free map[string]int64, order map[string]int, pos int, vm *VMPlan, want string, place *placer) {
 	mem := i64(vm.MemoryBytes)
+	defer func() {
+		if vm.Target != "" {
+			place.check(vm, nameOf(all, vm.Target))
+			place.move(vm.Name, vm.Target)
+		}
+	}()
 	if want != "" {
 		vm.Target = want
 	} else {
@@ -159,6 +171,9 @@ func planMigration(ctx context.Context, c Cluster, src vd.Node, all []vd.Node, f
 			fits  bool
 			later bool // maintained later in this run: VMs would move twice
 			free  int64
+			// The node already has (or will have, by this plan) another VM
+			// of a placement rule this VM is in.
+			required, preferred bool
 		}
 		var cs []cand
 		for _, n := range all {
@@ -166,7 +181,8 @@ func planMigration(ctx context.Context, c Cluster, src vd.Node, all []vd.Node, f
 				continue
 			}
 			o, inRun := order[n.ID]
-			cs = append(cs, cand{n.ID, free[n.ID] >= mem, inRun && o > pos, free[n.ID]})
+			req, pref := place.conflicts(vm.Name, n.ID)
+			cs = append(cs, cand{n.ID, free[n.ID] >= mem, inRun && o > pos, free[n.ID], req, pref})
 		}
 		if len(cs) == 0 {
 			vm.Blocked = true
@@ -174,19 +190,50 @@ func planMigration(ctx context.Context, c Cluster, src vd.Node, all []vd.Node, f
 			return
 		}
 		sort.Slice(cs, func(a, b int) bool {
+			if cs[a].required != cs[b].required {
+				return !cs[a].required
+			}
 			if cs[a].fits != cs[b].fits {
 				return cs[a].fits
+			}
+			if cs[a].preferred != cs[b].preferred {
+				return !cs[a].preferred
 			}
 			if cs[a].later != cs[b].later {
 				return !cs[a].later
 			}
 			return cs[a].free > cs[b].free
 		})
-		vm.Target = cs[0].id
-		if !cs[0].fits {
-			vm.Issues = append(vm.Issues, fmt.Sprintf("Needs %s, but %s has only %s not assigned to VMs: its memory would be overcommitted",
-				gib(vm.MemoryBytes), nameOf(all, cs[0].id), gibSigned(cs[0].free)))
+		// Take the first candidate virtdock finds no problem with (CPU,
+		// networks, storage, placement rules ...); if every one has one,
+		// the best by memory, with its problems.
+		var plans []vd.MigratePlan
+		pick := -1
+		for i, cd := range cs {
+			p, err := c.MigratePlan(ctx, src.ID, vm.Name, cd.id)
+			if err != nil {
+				vm.Target = cd.id
+				vm.Issues = append(vm.Issues, "Couldn't check the migration: "+err.Error())
+				free[cd.id] -= mem
+				return
+			}
+			plans = append(plans, p)
+			if !hasError(p) {
+				pick = i
+				break
+			}
 		}
+		if pick < 0 {
+			pick = 0
+		}
+		vm.Target = cs[pick].id
+		if !cs[pick].fits {
+			vm.Issues = append(vm.Issues, fmt.Sprintf("Needs %s, but %s has only %s not assigned to VMs: its memory would be overcommitted",
+				gib(vm.MemoryBytes), nameOf(all, cs[pick].id), gibSigned(cs[pick].free)))
+		}
+		free[vm.Target] -= mem
+		applyPlan(vm, plans[pick])
+		return
 	}
 	free[vm.Target] -= mem
 	p, err := c.MigratePlan(ctx, src.ID, vm.Name, vm.Target)
@@ -194,6 +241,22 @@ func planMigration(ctx context.Context, c Cluster, src vd.Node, all []vd.Node, f
 		vm.Issues = append(vm.Issues, "Couldn't check the migration: "+err.Error())
 		return
 	}
+	applyPlan(vm, p)
+}
+
+// hasError reports whether virtdock found a problem that stops the
+// migration.
+func hasError(p vd.MigratePlan) bool {
+	for _, is := range p.Issues {
+		if is.Level == "error" {
+			return true
+		}
+	}
+	return false
+}
+
+// applyPlan takes virtdock's verdict on a migration into the VM's plan.
+func applyPlan(vm *VMPlan, p vd.MigratePlan) {
 	vm.CopyStorage = p.Suggested
 	for _, is := range p.Issues {
 		if is.Level == "error" {

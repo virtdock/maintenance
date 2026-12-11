@@ -1,7 +1,7 @@
 {
 	"id": "maintenance",
 	"name": "Updates & maintenance",
-	"version": "0.1.1",
+	"version": "0.1.2",
 	"description": "See pending OS updates on every node and patch them one at a time: VMs are live-migrated away, updates installed, the node rebooted and the VMs brought back.",
 	"homepage": "https://github.com/virtdock/maintenance",
 	"minVirtdock": "0.0.11",

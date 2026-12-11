@@ -194,6 +194,29 @@ func (c *Client) MigratePlan(ctx context.Context, node, dom, target string) (Mig
 	return out, c.do(ctx, http.MethodGet, "/api/nodes/"+esc(node)+"/domains/"+esc(dom)+"/migrate-plan?target="+url.QueryEscape(target), nil, &out)
 }
 
+// PlacementRule keeps VMs on different nodes (virtdock 0.0.15 and later).
+type PlacementRule struct {
+	Name   string   `json:"name"`
+	VMs    []string `json:"vms"`
+	Strict bool     `json:"strict"`
+	// Where each VM is now: the node running it, or holding it shut off.
+	Where []struct {
+		VM   string `json:"vm"`
+		Node string `json:"node,omitempty"`
+	} `json:"where"`
+}
+
+// Placement returns virtdock's placement rules; none from a virtdock that
+// doesn't have them yet.
+func (c *Client) Placement(ctx context.Context) ([]PlacementRule, error) {
+	var out []PlacementRule
+	err := c.do(ctx, http.MethodGet, "/api/placement", nil, &out)
+	if IsNotFound(err) {
+		return nil, nil
+	}
+	return out, err
+}
+
 func (c *Client) Migrate(ctx context.Context, node, dom string, req MigrateRequest) (Job, error) {
 	var out Job
 	return out, c.do(ctx, http.MethodPost, "/api/nodes/"+esc(node)+"/domains/"+esc(dom)+"/migrate", req, &out)

@@ -19,6 +19,9 @@ type fakeCluster struct {
 	doms     map[string][]vd.Domain
 	failMig  error
 	migrated []string
+	rules    []vd.PlacementRule
+	// planErr: migrate-plan reports an error for these targets.
+	planErr map[string]string
 }
 
 func newFake() *fakeCluster {
@@ -77,9 +80,18 @@ func (f *fakeCluster) DomainAction(_ context.Context, n, d, action string) error
 	return errors.New("no such domain")
 }
 
-func (f *fakeCluster) MigratePlan(context.Context, string, string, string) (vd.MigratePlan, error) {
-	return vd.MigratePlan{Suggested: "all"}, nil
+func (f *fakeCluster) MigratePlan(_ context.Context, _, _, target string) (vd.MigratePlan, error) {
+	p := vd.MigratePlan{Suggested: "all"}
+	if msg, ok := f.planErr[target]; ok {
+		p.Issues = append(p.Issues, struct {
+			Level string `json:"level"`
+			Msg   string `json:"msg"`
+		}{"error", msg})
+	}
+	return p, nil
 }
+
+func (f *fakeCluster) Placement(context.Context) ([]vd.PlacementRule, error) { return f.rules, nil }
 
 func (f *fakeCluster) Migrate(_ context.Context, n, d string, req vd.MigrateRequest) (vd.Job, error) {
 	f.mu.Lock()

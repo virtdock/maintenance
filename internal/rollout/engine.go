@@ -592,7 +592,8 @@ func (m *Manager) drain(ctx context.Context, id string, i int, node string) erro
 			}
 		}
 		check := VMPlan{Name: vm.Name, MemoryBytes: d.MemoryBytes}
-		planMigration(ctx, m.c, src, all, free, m.order(id), m.pos(id, node), &check, want)
+		rules, _ := m.c.Placement(ctx) // where VMs are now
+		planMigration(ctx, m.c, src, all, free, m.order(id), m.pos(id, node), &check, want, newPlacer(rules))
 		if check.Blocked {
 			msg := strings.Join(check.Issues, "; ")
 			m.vm(id, i, j, func(v *VMPlan) { v.Status, v.Detail, v.Issues = Attention, msg, check.Issues })
