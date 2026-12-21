@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/virtdock/maintenance/internal/kv"
 	"github.com/virtdock/maintenance/internal/updates"
 	"github.com/virtdock/maintenance/internal/vd"
 )
@@ -133,7 +134,7 @@ func waitStatus(t *testing.T, m *Manager, id string, want ...string) Run {
 func newManager(t *testing.T, f *fakeCluster) (*Manager, *updates.Service) {
 	svc := updates.NewService(nil)
 	svc.Sim.Delay = time.Millisecond
-	m, err := NewManager(f, svc, svc.Sim, t.TempDir())
+	m, err := NewManager(f, svc, svc.Sim, kv.NewFiles(t.TempDir()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +198,7 @@ func TestRollingRun(t *testing.T) {
 		t.Errorf("a should be up to date: %+v", st.Status)
 	}
 	// Run is saved and survives a restart.
-	m2, err := NewManager(f, svc, svc.Sim, m.dir)
+	m2, err := NewManager(f, svc, svc.Sim, m.store)
 	if err != nil {
 		t.Fatal(err)
 	}

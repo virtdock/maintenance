@@ -80,6 +80,17 @@ you choose something else for them.
 Only one run can be active at a time. Nodes in a run are not checked by the
 scheduled checks until they are done.
 
+## Where runs are kept
+
+Runs (the last 30 finished ones and the active one) are kept in virtdock's
+database, through its storage API for plugins, so they're the same
+whichever virtdock instance runs the plugin (with several instances, only
+the leader does, and the leader can change). The first start on such a
+virtdock imports the run files in `runs/` of the plugin's data directory
+(`VIRTDOCK_PLUGIN_DATA`) and renames them to `*.json.imported`.
+
+With an older virtdock, which has no storage API, runs stay in those files.
+
 ## Develop
 
 You need Go and Node.js.
@@ -111,7 +122,8 @@ Layout:
 | `cmd/maintenance` | Backend entry point, started by virtdock |
 | `internal/vd` | Client for virtdock's API |
 | `internal/updates` | apt/dnf checks and installs, plus the simulator for demo nodes |
-| `internal/rollout` | Planning and running maintenance, persisted in the plugin's data dir |
+| `internal/rollout` | Planning and running maintenance |
+| `internal/kv` | Where runs are kept: virtdock's storage API, or files |
 | `internal/server` | HTTP API that virtdock proxies under `/api/plugins/maintenance/` |
 | `ui/` | Svelte 5 UI, built into one ES module |
 

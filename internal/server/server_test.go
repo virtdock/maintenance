@@ -18,7 +18,7 @@ func userHdr(role string) string {
 
 func TestAuth(t *testing.T) {
 	upd := updates.NewService(nil)
-	runs, err := rollout.NewManager(nil, upd, upd.Sim, "")
+	runs, err := rollout.NewManager(nil, upd, upd.Sim, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

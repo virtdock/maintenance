@@ -8,13 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/virtdock/maintenance/internal/kv"
 	"github.com/virtdock/maintenance/internal/vd"
 )
 
@@ -23,10 +23,10 @@ type Rebooter interface{ Reboot(node string) }
 
 // Manager runs and remembers rollouts. One run is active at a time.
 type Manager struct {
-	c   Cluster
-	u   Updater
-	sim Rebooter
-	dir string
+	c     Cluster
+	u     Updater
+	sim   Rebooter
+	store kv.Store
 
 	// Timing, shortened in tests.
 	Poll    time.Duration
@@ -41,24 +41,21 @@ type Manager struct {
 
 const keepRuns = 30
 
-func NewManager(c Cluster, u Updater, sim Rebooter, dir string) (*Manager, error) {
-	m := &Manager{c: c, u: u, sim: sim, dir: dir, Poll: 3 * time.Second, SimBoot: 8 * time.Second, Settle: 10 * time.Second,
+// NewManager loads the runs kept in store (nil keeps nothing).
+func NewManager(c Cluster, u Updater, sim Rebooter, store kv.Store) (*Manager, error) {
+	m := &Manager{c: c, u: u, sim: sim, store: store, Poll: 3 * time.Second, SimBoot: 8 * time.Second, Settle: 10 * time.Second,
 		runs: map[string]*Run{}, cancel: map[string]context.CancelFunc{}, looping: map[string]bool{}}
-	if dir == "" {
+	if store == nil {
 		return m, nil
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	saved, err := store.List(context.Background(), runsPrefix)
+	if err != nil {
 		return nil, err
 	}
-	files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
-	for _, f := range files {
-		b, err := os.ReadFile(f) // #nosec G304 -- our own run files, from Glob in dir
-		if err != nil {
-			continue
-		}
+	for _, e := range saved {
 		var r Run
-		if json.Unmarshal(b, &r) != nil || r.ID == "" {
-			slog.Warn("skipping unreadable run", "file", f)
+		if json.Unmarshal(e.Value, &r) != nil || r.ID == "" {
+			slog.Warn("skipping unreadable run", "key", e.Key)
 			continue
 		}
 		if r.Status == Running || r.Status == Pending {
@@ -97,21 +94,23 @@ func newID() string {
 	return time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(b)
 }
 
-// save writes a run to disk. Call with m.mu held.
+// Runs are kept under "runs/<id>".
+const runsPrefix = "runs/"
+
+// save stores a run. Call with m.mu held: that keeps saves of a run in
+// order. Saving goes to virtdock, on the same machine, and kv.Timeout
+// bounds it.
 func (m *Manager) save(r *Run) {
-	if m.dir == "" {
+	if m.store == nil {
 		return
 	}
-	b, err := json.Marshal(r)
-	if err != nil {
-		return
-	}
-	tmp := filepath.Join(m.dir, r.ID+".json.tmp")
-	if err := os.WriteFile(tmp, b, 0o600); err == nil {
-		_ = os.Rename(tmp, filepath.Join(m.dir, r.ID+".json"))
+	if err := m.store.Put(context.Background(), runsPrefix+r.ID, r); err != nil {
+		slog.Error("saving run", "run", r.ID, "err", err)
 	}
 }
 
+// prune forgets the oldest finished runs beyond keepRuns. Call with m.mu
+// held.
 func (m *Manager) prune() {
 	var old []*Run
 	for _, r := range m.runs {
@@ -125,8 +124,10 @@ func (m *Manager) prune() {
 	sort.Slice(old, func(i, j int) bool { return old[i].Created.After(old[j].Created) })
 	for _, r := range old[keepRuns:] {
 		delete(m.runs, r.ID)
-		if m.dir != "" {
-			_ = os.Remove(filepath.Join(m.dir, r.ID+".json"))
+		if m.store != nil {
+			if err := m.store.Delete(context.Background(), runsPrefix+r.ID); err != nil {
+				slog.Error("deleting run", "run", r.ID, "err", err)
+			}
 		}
 	}
 }
@@ -458,9 +459,11 @@ func (m *Manager) stepf(id string, i int, kind string, f func(s *Step)) {
 	})
 }
 
-func (m *Manager) log(id string, i int, kind, line string) {
+// log adds lines to a step's log. Each call saves the run, so add many
+// lines in one call.
+func (m *Manager) log(id string, i int, kind string, lines ...string) {
 	m.stepf(id, i, kind, func(s *Step) {
-		s.Log = append(s.Log, line)
+		s.Log = append(s.Log, lines...)
 		if len(s.Log) > 300 {
 			s.Log = s.Log[len(s.Log)-300:]
 		}
@@ -750,11 +753,8 @@ func (m *Manager) update(ctx context.Context, id string, i int, node string, moc
 		if len(lines) > 200 {
 			lines = lines[len(lines)-200:]
 		}
-		for _, l := range lines {
-			if l != "" {
-				m.log(id, i, StepUpdate, l)
-			}
-		}
+		lines = slices.DeleteFunc(lines, func(l string) bool { return l == "" })
+		m.log(id, i, StepUpdate, lines...)
 	}
 	if err != nil {
 		return err

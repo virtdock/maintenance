@@ -9,10 +9,10 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
+	"github.com/virtdock/maintenance/internal/kv"
 	"github.com/virtdock/maintenance/internal/rollout"
 	"github.com/virtdock/maintenance/internal/server"
 	"github.com/virtdock/maintenance/internal/updates"
@@ -52,16 +52,23 @@ func run() error {
 		data = "data"
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	client := vd.New(apiURL, token)
+	// virtdock's storage API, or the files in data with an older virtdock
+	// (runs are in data/runs).
+	store, err := kv.Open(ctx, client, data)
+	if err != nil {
+		return err
+	}
 	upd := updates.NewService(client)
-	runs, err := rollout.NewManager(client, upd, upd.Sim, filepath.Join(data, "runs"))
+	runs, err := rollout.NewManager(client, upd, upd.Sim, store)
 	if err != nil {
 		return err
 	}
 	srv := server.New(client, upd, runs, secret, version)
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 	go srv.Loop(ctx)
 
 	hs := &http.Server{Addr: addr, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
